@@ -17,7 +17,7 @@ anyway-stream = "=0.1.0-beta.3"
 anyway-stream-audio = "=0.1.0-beta.3"
 
 [dev-dependencies]
-anyway-control-device = "=0.1.0-alpha.7"
+anyway-control-device = "=0.1.0-alpha.9"
 # For SendSession::drop_next_packet_for_tests: a loopback sender that loses known packets.
 anyway-stream = { version = "=0.1.0-beta.3", features = ["test-hooks"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }

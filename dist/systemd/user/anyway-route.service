@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+#
+# Anyway Route as a user service (systemd --user): for a desktop, where the sound devices are
+# the logged-in user's (PipeWire or PulseAudio). See docs/service.md. A user service cannot be
+# given capabilities, so PTP's ports 319 and 320 and real-time priority need the steps there.
+# Install:
+#   install -m 0755 anyway-route ~/.local/bin/anyway-route
+#   install -D -m 0644 dist/systemd/user/anyway-route.service ~/.config/systemd/user/anyway-route.service
+#   echo 'ANYWAY_ROUTE_ARGS=--interface eth0' > ~/.config/anyway-route/service.env
+#   systemctl --user daemon-reload && systemctl --user enable --now anyway-route
+#   loginctl enable-linger "$USER"    # to start at boot, before a login
+
+[Unit]
+Description=Anyway Route engine (AES67 streams, patched over AES70)
+Documentation=https://github.com/Anyway-Audio/anyway-route/blob/main/docs/service.md
+After=pipewire.service pulseaudio.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
+Restart=always
+RestartSec=1
+TimeoutStartSec=180
+TimeoutStopSec=20
+# Quoted whole: a value with a space needs it (systemd.exec(5)).
+Environment="ANYWAY_ROUTE_ARGS=--interface eth0"
+EnvironmentFile=-%h/.config/anyway-route/service.env
+# The patch at the default place (~/.config/anyway-route/patch.toml), its log beside it.
+ExecStart=%h/.local/bin/anyway-route run $ANYWAY_ROUTE_ARGS
+# Real-time priority up to the hard limit the system gives this user (see docs/service.md).
+LimitRTPRIO=95
+
+[Install]
+WantedBy=default.target

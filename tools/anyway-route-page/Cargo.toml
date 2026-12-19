@@ -1,0 +1,18 @@
+[package]
+name = "anyway-route-page"
+description = "The routing page's WebAssembly module: anyway-control-web's controller core, built for the browser by scripts/page.sh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# cdylib: the module wasm-bindgen reads (scripts/page.sh); rlib: so that the
+# workspace's native checks build it too.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The JavaScript class `Engine` (feature wasm): the page's AES70 controller.
+anyway-control-web = { version = "=0.1.0-alpha.9", features = ["wasm"] }

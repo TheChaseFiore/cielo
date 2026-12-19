@@ -10,14 +10,15 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::network::{ClockQuality, ClockRole, ClockState, SeenStream, Timestamping};
 use anyway_route_core::resolve::{Action, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
     Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
@@ -27,7 +28,8 @@ use anyway_route_core::store::{LockError, StoreLock};
 use anyway_stream::browse::{Browser, Lookup, StreamEvent};
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::Role;
-use anyway_stream::proto::ptp::ClockIdentity;
+use anyway_stream::proto::ptp::{Announce, ClockIdentity};
+use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 
 use crate::discover::{Discover, DiscoveryStart};
@@ -115,8 +117,44 @@ impl Default for Clock {
     }
 }
 
+/// What a watchdog reads of the engine thread: when its pass last went round, and whether the
+/// thread is still there. The pass writes one atomic number a round, no more: nothing is
+/// allocated and no lock is taken for it.
+#[derive(Clone)]
+pub struct Heartbeat {
+    /// The engine clock's `now_ms` at the start of the last round.
+    beat: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+    clock: Clock,
+}
+
+impl Heartbeat {
+    /// Milliseconds since the pass last went round.
+    pub fn age_ms(&self) -> u64 {
+        self.clock
+            .now_ms()
+            .saturating_sub(self.beat.load(Ordering::Relaxed))
+    }
+
+    /// The engine thread has not ended (it ends only when the engine is stopped, or by a fault
+    /// no pass caught).
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+/// Marks the thread ended when it is dropped, however the thread ends.
+struct Alive(Arc<AtomicBool>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 pub struct Engine {
     thread: Option<JoinHandle<()>>,
+    heartbeat: Heartbeat,
     /// The claim on the store, released (after the thread is joined) when the engine is dropped.
     _store: Option<StoreLock>,
     stop: Arc<AtomicBool>,
@@ -153,13 +191,19 @@ fn action_id(action: &Action) -> u32 {
 /// withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
     let mut streams: Vec<Announced> = Vec::new();
+    let mut seen: Vec<SeenStream> = Vec::new();
     let mut sighting: Option<Sighting> = None;
-    let flush = |core: &mut Core, streams: &mut Vec<Announced>, sighting: &mut Option<Sighting>| {
+    let flush = |core: &mut Core,
+                 streams: &mut Vec<Announced>,
+                 seen: &mut Vec<SeenStream>,
+                 sighting: &mut Option<Sighting>| {
         if let Some(sighting) = sighting.take() {
             core.found(now_ms, unix_ms, sighting);
         }
         if let Some(key) = streams.first().map(|a| a.key.clone()) {
             core.send_announced_streams(now_ms, unix_ms, &key, std::mem::take(streams));
+            // Every stream of the announcement, for a controller to draw.
+            core.seen_announced(&key, std::mem::take(seen));
         }
     };
     for event in events.drain(..) {
@@ -167,10 +211,11 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         if streams.first().is_some_and(|a| a.key != key)
             || matches!(event, StreamEvent::Lost { .. })
         {
-            flush(core, &mut streams, &mut sighting);
+            flush(core, &mut streams, &mut seen, &mut sighting);
         }
         match event {
-            StreamEvent::Found { stream, .. } => {
+            StreamEvent::Found { stream, from, .. } => {
+                seen.push(seen_stream(&stream, from));
                 streams.push(Announced {
                     key: key.clone(),
                     session_id: stream.session_id,
@@ -200,6 +245,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::Lost { .. } => {
                 core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
+                core.seen_withdrawn(&key);
             }
             // A stream over one of the receive library's limits (a sample rate above 384 kHz, a
             // receive buffer past 64 MiB): not a sighting, since it cannot be received, but said,
@@ -212,7 +258,84 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             _ => {}
         }
     }
-    flush(core, &mut streams, &mut sighting);
+    flush(core, &mut streams, &mut seen, &mut sighting);
+}
+
+/// The engine's clock in `domain`, from its running PTP service (Anyway Stream's `status`).
+/// What that does not give stays unknown: the own dataset (`PtpService::advertised`, in a later
+/// Anyway Stream), the offset to the leader and the measured steadiness.
+pub fn clock_state(domain: u8, service: Option<&PtpService>) -> ClockState {
+    let Some(service) = service else {
+        return ClockState::none(domain);
+    };
+    let status = service.status();
+    clock_from(
+        domain,
+        (status.role, status.locked(), status.identity),
+        status.follower.announce.as_ref(),
+        (status.follower.jitter_ns, status.follower.path_delay_ns),
+    )
+}
+
+/// `clock_state`'s reading of a status: the role, whether it is locked and this clock's
+/// identity; the followed master's last Announce; the lock's jitter and the path delay.
+fn clock_from(
+    domain: u8,
+    (role, locked, identity): (Role, bool, ClockIdentity),
+    announce: Option<&Announce>,
+    (jitter_ns, path_delay_ns): (f64, Option<i64>),
+) -> ClockState {
+    let own = identity.to_string();
+    let role = match role {
+        Role::Master => ClockRole::Leading,
+        Role::Follower => ClockRole::Following,
+        // Listening, or a role a later Anyway Stream adds: neither leading nor following.
+        _ => ClockRole::Alone,
+    };
+    let following = role == ClockRole::Following;
+    let announce = announce.filter(|_| following);
+    ClockState {
+        domain,
+        role,
+        locked,
+        leader: match role {
+            ClockRole::Leading => Some(own.clone()),
+            ClockRole::Following => announce.map(|a| a.grandmaster.to_string()),
+            _ => None,
+        },
+        leader_quality: announce.map(|a| ClockQuality {
+            priority1: a.priority1,
+            class: a.clock_class,
+            accuracy: a.clock_accuracy,
+            variance: a.variance,
+        }),
+        own_identity: Some(own),
+        own_dataset: None,
+        offset_ns: None,
+        jitter_ns: (following && locked && jitter_ns.is_finite()).then(|| jitter_ns.round() as i64),
+        path_delay_ns: path_delay_ns.filter(|_| following),
+        steadiness: None,
+        // Anyway Stream 0.1.0-beta.3 stamps arrivals in software only (in the kernel or after
+        // the program wakes).
+        timestamping: Some(Timestamping::Software),
+    }
+}
+
+/// A stream found, as the extension lists it: `from` is the address its announcement was
+/// heard from.
+fn seen_stream(stream: &StreamInfo, from: IpAddr) -> SeenStream {
+    SeenStream {
+        name: stream.name.clone(),
+        origin: stream.origin,
+        session_id: stream.session_id,
+        host: from,
+        destination: stream.destination,
+        port: stream.port,
+        channels: stream.channels,
+        encoding: stream.encoding.name(),
+        sample_rate: stream.sample_rate,
+        packet_time_us: u32::try_from(stream.packet_time_us()).unwrap_or(u32::MAX),
+    }
 }
 
 /// A resolver action, with the feed map of the subscription it is for.
@@ -300,6 +423,9 @@ struct Pass {
     browser: Option<Box<dyn Discover>>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
+    /// A test's pass that faults every time.
+    #[cfg(test)]
+    fault_each_pass: bool,
     /// The last discovery error said, so that each is said once.
     browse_said: Option<String>,
     /// When to look at the sound device next.
@@ -683,6 +809,10 @@ impl Pass {
     }
 
     fn once(&mut self) {
+        #[cfg(test)]
+        if self.fault_each_pass {
+            panic!("a fault in every pass");
+        }
         self.discover();
         // What the sends' world is now, before the core is asked what to do. Their reports come
         // first, once to the pass: a stall is judged from them, so that a pass held for a second
@@ -744,6 +874,9 @@ impl Pass {
         }
         self.runner.collect();
         self.check_device();
+        let domain = self.runner.domain();
+        let clock = clock_state(domain, self.runner.running_ptp(domain).as_deref());
+        lock(&self.core).set_clock(clock);
 
         let waiting = lock(&self.core).has_notices();
         if waiting {
@@ -768,7 +901,8 @@ impl Pass {
         }
     }
 
-    fn run(mut self, stop: &AtomicBool) {
+    fn run(mut self, stop: &AtomicBool, beat: &AtomicU64) {
+        beat.store(self.now_ms(), Ordering::Relaxed);
         let (now, present) = (self.now_ms(), self.runner.device_present());
         lock(&self.core).device(now, unix_ms(), present);
         if let Some(why) = self.runner.device_error().filter(|_| !present) {
@@ -777,12 +911,17 @@ impl Pass {
             self.device_said = Some(line);
         }
         while !stop.load(Ordering::Relaxed) {
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.once())) {
-                self.say(format!(
-                    "the engine recovered from a fault: {}",
-                    panic_text(panic.as_ref())
-                ));
-                std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+            // The beat says a pass was done, not only begun: a pass that faults every time
+            // goes round, but does not beat, and the watchdog ends it.
+            match catch_unwind(AssertUnwindSafe(|| self.once())) {
+                Ok(()) => beat.store(self.now_ms(), Ordering::Relaxed),
+                Err(panic) => {
+                    self.say(format!(
+                        "the engine recovered from a fault: {}",
+                        panic_text(panic.as_ref())
+                    ));
+                    std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+                }
             }
         }
         // Every send is withdrawn, then the sound fades out.
@@ -842,6 +981,8 @@ impl Pass {
             source_lost: false,
             browser: None,
             browse_at_ms: 0,
+            #[cfg(test)]
+            fault_each_pass: false,
             browse_said: None,
             device_at_ms: RETRY_MS,
             device_said: None,
@@ -867,8 +1008,13 @@ impl Engine {
         let clock = options.clock;
         // One engine to a store: a second would send the same sessions to the same addresses,
         // and a send's own session id is never a clash.
-        let store = lock(&core).store_path().to_path_buf();
-        let (claim, claim_said) = match StoreLock::take(&store) {
+        let (store, mode) = {
+            let c = lock(&core);
+            (c.store_path().to_path_buf(), c.store_mode())
+        };
+        // A store that writes nothing makes no lock file (it takes one that is there).
+        let create = mode == anyway_route_core::store::Mode::Normal;
+        let (claim, claim_said) = match StoreLock::take_with(&store, create) {
             Ok(claim) => (Some(claim), None),
             Err(e @ LockError::Held(_)) => {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
@@ -881,11 +1027,21 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
+        let heartbeat = Heartbeat {
+            beat: Arc::new(AtomicU64::new(clock.now_ms())),
+            alive: Arc::new(AtomicBool::new(true)),
+            clock,
+        };
+        let (beat, alive) = (heartbeat.beat.clone(), Alive(heartbeat.alive.clone()));
         let thread = std::thread::Builder::new()
             .name("route-engine".into())
-            .spawn(move || pass.run(&stopping))?;
+            .spawn(move || {
+                let _alive = alive;
+                pass.run(&stopping, &beat)
+            })?;
         Ok(Engine {
             _store: claim,
+            heartbeat,
             thread: Some(thread),
             stop,
             clock,
@@ -895,6 +1051,11 @@ impl Engine {
     /// The engine's clock (`EngineOptions::clock`): the `now_ms` its core is given.
     pub fn now_ms(&self) -> u64 {
         self.clock.now_ms()
+    }
+
+    /// What a watchdog reads: the pass's last round, and whether the thread is there.
+    pub fn heartbeat(&self) -> Heartbeat {
+        self.heartbeat.clone()
     }
 
     /// Withdraws the sends, fades out, joins the thread.
@@ -1249,6 +1410,153 @@ mod tests {
             | anyway_stream::discovery::Event::Removed(s) => s.streams[0].clone(),
             _ => unreachable!("an event this test does not make"),
         }
+    }
+
+    #[test]
+    fn the_clock_is_read_from_the_ptp_status_and_the_rest_is_unknown() {
+        use anyway_stream::ordinary_clock::Role;
+        use anyway_stream::proto::ptp::{Announce, ClockIdentity};
+        let own = ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]);
+        let gm = ClockIdentity([0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x12, 0x34, 0x56]);
+        let announce = Announce {
+            origin_ns: 0,
+            utc_offset: 37,
+            priority1: 128,
+            clock_class: 6,
+            clock_accuracy: 0x21,
+            variance: 0x4e5d,
+            priority2: 128,
+            grandmaster: gm,
+            steps_removed: 0,
+            time_source: 0x20,
+        };
+        let following = clock_from(
+            0,
+            (Role::Follower, true, own),
+            Some(&announce),
+            (812.4, Some(31_000)),
+        );
+        assert_eq!(following.role, ClockRole::Following);
+        assert!(following.locked);
+        assert_eq!(following.leader.as_deref(), Some("00-1D-C1-FF-FE-12-34-56"));
+        assert_eq!(
+            following.leader_quality,
+            Some(ClockQuality {
+                priority1: 128,
+                class: 6,
+                accuracy: 0x21,
+                variance: 0x4e5d
+            })
+        );
+        assert_eq!(
+            following.own_identity.as_deref(),
+            Some("02-00-00-FF-FE-00-00-01")
+        );
+        assert_eq!(following.jitter_ns, Some(812));
+        assert_eq!(following.path_delay_ns, Some(31_000));
+        assert_eq!(following.timestamping, Some(Timestamping::Software));
+        assert_eq!(
+            (
+                following.own_dataset,
+                following.offset_ns,
+                following.steadiness
+            ),
+            (None, None, None),
+            "not given by Anyway Stream yet"
+        );
+
+        let locking = clock_from(
+            0,
+            (Role::Follower, false, own),
+            Some(&announce),
+            (812.4, None),
+        );
+        assert_eq!(locking.jitter_ns, None, "no jitter before the lock");
+
+        let leading = clock_from(3, (Role::Master, true, own), None, (0.0, Some(9)));
+        assert_eq!((leading.domain, leading.role), (3, ClockRole::Leading));
+        assert_eq!(leading.leader, leading.own_identity, "it leads itself");
+        assert_eq!(leading.path_delay_ns, None, "no path delay while leading");
+        assert_eq!(
+            leading.leader_quality, None,
+            "its own dataset, not known yet"
+        );
+        assert_eq!(leading.jitter_ns, None);
+
+        let alone = clock_from(
+            0,
+            (Role::Listening, false, own),
+            Some(&announce),
+            (5.0, None),
+        );
+        assert_eq!(alone.role, ClockRole::Alone);
+        assert_eq!((alone.leader, alone.leader_quality), (None, None));
+
+        assert_eq!(clock_state(7, None), ClockState::none(7));
+    }
+
+    #[test]
+    fn every_stream_announced_is_seen_until_it_is_withdrawn() {
+        use anyway_route_core::core::Notice;
+        let d = Dir::new("seen");
+        let mut core = d.core(&[]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.5", "239.69.8.5"]), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        events.extend(ravenna_events(
+            "Studio Mix",
+            Ipv4Addr::new(192, 0, 2, 9),
+            vec![StreamInfo {
+                name: "Desk".into(),
+                destination: Ipv4Addr::new(239, 69, 7, 6),
+                channels: 8,
+                ..sap_stream_info(
+                    &directory
+                        .handle_packet(&announce("x", 9, &["239.69.9.9"]), 0)
+                        .unwrap(),
+                )
+            }],
+            Vec::new(),
+        ));
+        core.take_notices();
+        take_events(&mut core, 0, 1_000, &mut events);
+        assert!(core.take_notices().contains(&Notice::StreamsSeen));
+        let seen = core.streams_seen();
+        let names: Vec<&str> = seen.iter().map(|(s, _)| s.name.as_str()).collect();
+        assert_eq!(names, ["Desk", "Stage"], "the second path of Stage once");
+        let (stage, own) = &seen[1];
+        assert!(!own);
+        assert_eq!(stage.host, IpAddr::V4(ORIGIN));
+        assert_eq!(stage.origin, ORIGIN);
+        assert_eq!(stage.session_id, 77);
+        assert_eq!(stage.destination, Ipv4Addr::new(239, 69, 7, 5));
+        assert_eq!((stage.port, stage.channels), (5004, 2));
+        assert_eq!((stage.encoding, stage.sample_rate), ("L24", 48_000));
+        assert_eq!(stage.packet_time_us, 1_000);
+        assert_eq!(seen[0].0.host, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)));
+        assert_eq!(seen[0].0.channels, 8);
+
+        // The same announcement again changes nothing; its withdrawal takes it away.
+        let mut again: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.5", "239.69.8.5"]), 10)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut core, 10, 1_010, &mut again);
+        assert!(!core.take_notices().contains(&Notice::StreamsSeen));
+        let mut gone = vec![StreamEvent::ravenna_lost(
+            "Studio Mix",
+            Ipv4Addr::new(192, 0, 2, 9),
+        )];
+        take_events(&mut core, 20, 1_020, &mut gone);
+        assert!(core.take_notices().contains(&Notice::StreamsSeen));
+        let names: Vec<String> = core
+            .streams_seen()
+            .into_iter()
+            .map(|(s, _)| s.name)
+            .collect();
+        assert_eq!(names, ["Stage"]);
     }
 
     #[test]
@@ -1760,8 +2068,32 @@ mod tests {
         assert_eq!(fake.calls(), ["open 1 g1"]);
         let stop = AtomicBool::new(true);
         let path = fake.path.clone();
-        fake.pass.run(&stop);
+        fake.pass.run(&stop, &AtomicU64::new(0));
         assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_pass_that_faults_every_time_does_not_beat() {
+        let run = |fault: bool| {
+            let Fake { mut pass, _dir, .. } = Fake::new("faulting", own_clock(), Some(2));
+            pass.fault_each_pass = fault;
+            let stop = Arc::new(AtomicBool::new(false));
+            let beat = Arc::new(AtomicU64::new(u64::MAX));
+            let (s, b) = (stop.clone(), beat.clone());
+            let thread = std::thread::spawn(move || pass.run(&s, &b));
+            std::thread::sleep(Duration::from_millis(100));
+            let first = beat.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(200));
+            let last = beat.load(Ordering::Relaxed);
+            stop.store(true, Ordering::Relaxed);
+            thread.join().unwrap();
+            drop(_dir);
+            (first, last)
+        };
+        let (first, last) = run(true);
+        assert_eq!(first, last, "no pass was done, so no beat after the start");
+        let (first, last) = run(false);
+        assert!(last > first, "a pass done beats: {first} then {last}");
     }
 
     /// A SAP announcement from another origin at `group`, session `id`.

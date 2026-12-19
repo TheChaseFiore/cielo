@@ -90,7 +90,8 @@ registered with the IEEE (unverified: rule and price; a placeholder until the ma
    renamed, with the previous copy kept. Holds: the engine's name, the sound device it
    drives, and the subscriptions (name, identity if known, last description per path,
    channel map, enabled). A file that cannot be read is never overwritten: the engine starts
-   with no subscriptions and says so loudly. Default place per system (macOS Application
+   with no subscriptions and says so loudly. (Since superseded: a damaged file is now read from
+   its previous copy and set aside; see [patch-file.md](../patch-file.md).) Default place per system (macOS Application
    Support, XDG config on Linux, AppData on Windows), or given on the command line.
 2. **Resolver.** Pure logic, no I/O, tested by simulation: takes what discovery reports
    (a stream appeared, changed, went) and the passing of time, and says what each

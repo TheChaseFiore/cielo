@@ -28,7 +28,7 @@ jobs:
     container: fedora:latest
     steps:
       - name: Packages
-        run: dnf install -y --setopt=install_weak_deps=False git curl gcc pkgconf-pkg-config alsa-lib-devel
+        run: dnf install -y --setopt=install_weak_deps=False git curl gcc pkgconf-pkg-config alsa-lib-devel nodejs22
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
@@ -53,6 +53,41 @@ jobs:
         run: >
           cargo test --workspace --no-fail-fast --
           --skip a_failed_previous_copy_leaves_the_patch_file_alone
+      # The routing page's pure part (how it reads the engines' answers, what
+      # it shows and the calls it makes), with Node's own test runner.
+      # Node 22 by name (Fedora ships several; nodejs22 installs node-22), so the version does
+      # not move with fedora:latest.
+      - name: The routing page (Node)
+        run: |
+          node-22 --version
+          node-22 --test page/tests/*.test.mjs
+
+  # The routing page built into the program (tools/anyway-route-cli/page) must
+  # be the page built from this source: scripts/page.sh --check builds it with
+  # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
+  # version in Cargo.lock, in Fedora as on the laptop it was built on, and
+  # compares every byte.
+  page:
+    name: The page built into the program
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Packages
+        run: dnf install -y --setopt=install_weak_deps=False git curl gcc gzip diffutils gawk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: "1.88"
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: wasm-bindgen
+        run: |
+          want="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+          # The CLI is a tool, not part of the page: built with stable.
+          rustup toolchain install stable --profile minimal
+          cargo +stable install --locked wasm-bindgen-cli --version "$want"
+      - name: Check
+        run: scripts/page.sh --check
 
   macos:
     name: macOS

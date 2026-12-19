@@ -8,8 +8,12 @@
 pub mod control;
 pub mod core;
 pub mod dropouts;
+pub mod event_log;
+pub mod health;
 pub mod history;
 pub mod ident;
+pub mod metrics;
+pub mod network;
 pub mod patch;
 pub mod resolve;
 pub mod send_state;

@@ -16,8 +16,8 @@ anyway-stream-proto = "=0.1.0-beta.3"
 
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-anyway-control-device = "=0.1.0-alpha.7"
-anyway-control-net = { version = "=0.1.0-alpha.7", features = ["device"] }
+anyway-control-device = "=0.1.0-alpha.9"
+anyway-control-net = { version = "=0.1.0-alpha.9", features = ["device", "web"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 
 # Already in the lock file (through other crates); here for flock on a Unix system.
@@ -25,9 +25,9 @@ tokio = { version = "1", features = ["rt", "sync"] }
 libc = "=0.2.191"
 
 [dev-dependencies]
-anyway-control-device = { version = "=0.1.0-alpha.7", features = ["test-support"] }
+anyway-control-device = { version = "=0.1.0-alpha.9", features = ["test-support"] }
 # A real controller, Primo Mobile's, as a client of the face over loopback TCP
 # (tests/real_controller.rs).
-anyway-control-client = "=0.1.0-alpha.7"
-anyway-control-net = { version = "=0.1.0-alpha.7", features = ["controller", "device"] }
+anyway-control-client = "=0.1.0-alpha.9"
+anyway-control-net = { version = "=0.1.0-alpha.9", features = ["controller", "device", "web"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }

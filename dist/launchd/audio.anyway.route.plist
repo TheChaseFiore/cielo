@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+
+  Anyway Route under launchd (macOS), started at login and started again whenever it ends.
+  As a LaunchAgent, in ~/Library/LaunchAgents, it runs as the logged-in user with that user's
+  sound devices. See docs/service.md, which also says how to make it a LaunchDaemon that
+  starts at boot. Install (the log goes to your own ~/Library/Logs, written in place of
+  HOME_FOLDER):
+    mkdir -p ~/Library/Logs/anyway-route
+    sed "s|HOME_FOLDER|$HOME|g" dist/launchd/audio.anyway.route.plist > ~/Library/LaunchAgents/audio.anyway.route.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/audio.anyway.route.plist
+  Edit the interface (en0) to this Mac's first.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>audio.anyway.route</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/anyway-route</string>
+    <string>run</string>
+    <string>--interface</string>
+    <string>en0</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- Started again whenever it ends: a crash, the watchdog (status 70), or no address. -->
+  <key>KeepAlive</key>
+  <true/>
+  <!-- launchd waits this long between starts (its default is 10 s). -->
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <!-- Standard output and error, which launchd does not rotate; the history log itself is
+       beside the patch, and rotated at 1 MiB. -->
+  <key>StandardOutPath</key>
+  <string>HOME_FOLDER/Library/Logs/anyway-route/output.log</string>
+  <key>StandardErrorPath</key>
+  <string>HOME_FOLDER/Library/Logs/anyway-route/output.log</string>
+</dict>
+</plist>

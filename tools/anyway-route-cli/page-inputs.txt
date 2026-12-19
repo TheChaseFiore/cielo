@@ -1,0 +1,31 @@
+# What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
+# checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
+toolchain 1.88
+fnv64 d79e32ef747b34aa scripts/page.sh
+fnv64 f30b2e90c4f51dbf tools/anyway-route-page/Cargo.toml
+fnv64 f5c9a863319982b8 tools/anyway-route-page/src/lib.rs
+lock anyway-control-client 0.1.0-alpha.9
+lock anyway-control-model 0.1.0-alpha.9
+lock anyway-control-ocp1 0.1.0-alpha.9
+lock anyway-control-web 0.1.0-alpha.9
+lock bumpalo 3.20.4
+lock cfg-if 1.0.5
+lock proc-macro2 1.0.107
+lock quote 1.0.47
+lock rustversion 1.0.23
+lock syn 3.0.10
+lock unicode-ident 1.0.27
+lock wasm-bindgen 0.2.130
+lock wasm-bindgen-macro 0.2.130
+lock wasm-bindgen-macro-support 0.2.130
+lock wasm-bindgen-shared 0.2.130
+built 35e308f5ae429efa anyway_control_web.js
+built 0e47e9e011728bf0 anyway_control_web.js.gz
+built dc99eea4b8eb1ce9 anyway_control_web_bg.wasm
+built ace20843b28719f9 anyway_control_web_bg.wasm.gz
+built 875d31fc065b933d index.html
+built 94a322f4a80c7253 index.html.gz
+built 7b31a051ab57d441 page.css
+built 3f71aefadc2a1d11 page.css.gz
+built b25bd0d6698f3cfe page.mjs
+built 688ad5f84299362e page.mjs.gz

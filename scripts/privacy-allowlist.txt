@@ -52,3 +52,57 @@ path scripts/privacy-scan-fixtures/found/mail.txt -- planted case for scripts/te
 match 10.20.30.40 scripts/test-privacy-scan.sh 3 -- planted case the scan's own test writes and expects
 match 192.168.1.50 scripts/test-privacy-scan.sh 2 -- planted case the scan's own test appends and expects
 match jane.doe@mailhost.net scripts/test-privacy-scan.sh 1 -- planted case the scan's own test expects
+
+# The routing page's rule of which hosts it opens: its cases are the edges of the private,
+# unique local and link-local ranges, written out, and no one's network.
+path page/tests/local-hosts.test.mjs -- the local-host rule's own test: the address ranges are its cases
+
+# Host names of the page's links, anyway.local and the tests' invented machines (none real).
+match -main.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local crates/anyway-route-core/src/control/mod.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local docs/aes70.md 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match a.b-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match a.b.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match amp.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match anyway.local CHANGELOG.md 5 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local README.md 7 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local crates/anyway-route-core/src/control/mod.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local docs/aes70.md 17 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local page/tests/network.test.mjs 4 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local tools/anyway-route-cli/src/claim.rs 13 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local tools/anyway-route-cli/src/main.rs 10 -- the name an elected engine answers to (the product's own name, no machine's)
+match kitchen-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match kitchen.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match name.local tools/anyway-route-cli/src/main.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match observer.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match rebound-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match rebound.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match self-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-12.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-2.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio.local tools/anyway-route-cli/src/main.rs 9 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match tcp-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match 169.254.2.20 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.21 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.23 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.24 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.20 tools/anyway-route-cli/src/main.rs 1 -- an invented link-local address (no machine's): an --allow-page origin of the local network, said without a warning
+match 192.168.1.1 tools/anyway-route-cli/src/main.rs 1 -- a router's address, invented, for the test that a page no engine announced is refused
+
+# The metrics listener's tests (tools/anyway-route-cli/src/metrics.rs).
+match 10.0.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 100.64.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 169.254.2.30 tools/anyway-route-cli/src/metrics.rs 5 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 169.254.2.31 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 172.16.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 192.168.0.010 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 192.168.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match a.b.local tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match fd00::1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match fe80::1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match fe80::1%eth0 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match kitchen.local tools/anyway-route-cli/src/metrics.rs 2 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused

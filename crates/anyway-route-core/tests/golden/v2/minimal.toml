@@ -9,3 +9,4 @@ default_send_decided = false
 last_id = 0
 subscription = []
 send = []
+# crc32 0be1d82b: written by Anyway Route over the lines above; remove this line if you edit the file by hand

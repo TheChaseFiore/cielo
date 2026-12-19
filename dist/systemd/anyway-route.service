@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+#
+# Anyway Route as a system service (systemd), started at boot and started again whenever it
+# ends. See docs/service.md. Install:
+#   sudo install -m 0755 anyway-route /usr/local/bin/anyway-route
+#   sudo install -m 0644 dist/systemd/anyway-route.service /etc/systemd/system/
+#   echo 'ANYWAY_ROUTE_ARGS=--interface eth0' | sudo tee /etc/default/anyway-route
+#   sudo systemctl daemon-reload && sudo systemctl enable --now anyway-route
+
+[Unit]
+Description=Anyway Route engine (AES67 streams, patched over AES70)
+Documentation=https://github.com/Anyway-Audio/anyway-route/blob/main/docs/service.md
+Wants=network-online.target
+After=network-online.target sound.target
+# Never give up: a fault that keeps coming back is said in the journal on every start.
+StartLimitIntervalSec=0
+
+[Service]
+# The engine says READY=1 once it runs, and sends WATCHDOG=1 while it is healthy.
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
+Restart=always
+RestartSec=1
+# Up to --wait-interface (60 s) waiting for the network, then the start.
+TimeoutStartSec=180
+# Withdrawing the sends and saying goodbye on multicast DNS takes about 2 s.
+TimeoutStopSec=20
+
+# Arguments for this machine (at least --interface), from /etc/default/anyway-route. The
+# default is quoted whole: a value with a space needs it (systemd.exec(5)).
+Environment="ANYWAY_ROUTE_ARGS=--interface eth0"
+EnvironmentFile=-/etc/default/anyway-route
+# The patch in /var/lib/anyway-route; the history log in /run/anyway-route, in RAM, so the flash
+# is not written for it (the journal keeps the same lines). RuntimeDirectoryPreserve=restart
+# keeps it across restarts (the watchdog's among them); a reboot clears it. To keep it on disk,
+# a drop-in can set ExecStart= again with --log-dir /var/log/anyway-route and LogsDirectory=.
+ExecStart=/usr/local/bin/anyway-route run --state-dir /var/lib/anyway-route --log-dir /run/anyway-route $ANYWAY_ROUTE_ARGS
+
+# Its own user, made by systemd; the audio group for the sound devices (ALSA).
+DynamicUser=yes
+SupplementaryGroups=audio
+StateDirectory=anyway-route
+RuntimeDirectory=anyway-route
+RuntimeDirectoryPreserve=restart
+# In place of setcap on the binary: PTP's ports 319 and 320, and real-time priority for the
+# send and receive threads. Kept when the binary is replaced. (Hardware timestamping, when the
+# engine comes to use it, would need CAP_NET_ADMIN as well.)
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SYS_NICE
+LimitRTPRIO=95
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# Not RestrictRealtime=: the send and receive threads use real-time priority. Not ProtectClock=:
+# it blocks ntp_adjtime, which the engine reads the system clock's state with, and implies a
+# DeviceAllow= that shuts the sound devices out.
+# A backstop well above the engine's bounded worst case (about 80 MB with stereo streams). On a
+# board with 256 MB or less, set MemoryHigh= and MemoryMax= lower, in a drop-in.
+MemoryMax=256M
+# With systemd 254 or later, a fault that keeps coming back can be started again more slowly:
+#   RestartSteps=5
+#   RestartMaxDelaySec=30
+
+[Install]
+WantedBy=multi-user.target

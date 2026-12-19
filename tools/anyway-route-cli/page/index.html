@@ -1,0 +1,99 @@
+<!doctype html>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+-->
+<html lang="en" data-page="routing">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Anyway Route</title>
+<link rel="stylesheet" href="page.css">
+<script type="module" src="page.mjs"></script>
+</head>
+<body>
+<header class="top">
+  <h1>Anyway Route</h1>
+  <p class="link" id="link" data-state="connecting">
+    <span class="lamp" aria-hidden="true"></span>
+    <span id="link-text" role="status" aria-live="polite">Connecting</span>
+  </p>
+</header>
+<main>
+  <p class="hint" id="hint" role="status" aria-live="polite">Tap a source, then the player that should play it. Tap a line to disconnect it.</p>
+  <section class="routing" id="routing" aria-label="Routing">
+    <svg class="wires" id="wires" aria-hidden="true" focusable="false"></svg>
+    <div class="column sources-column">
+      <h2 id="sources-heading">Sources</h2>
+      <ul class="cards" id="sources" aria-labelledby="sources-heading"></ul>
+      <p class="empty" id="empty-sources">No stream seen on the network yet.</p>
+    </div>
+    <div class="gutter" aria-hidden="true"></div>
+    <div class="column players-column">
+      <h2 id="players-heading">Players</h2>
+      <ul class="cards" id="players" aria-labelledby="players-heading"></ul>
+      <p class="empty" id="empty-players">No Anyway Route engine reached yet.</p>
+    </div>
+  </section>
+  <section class="alerts-section" aria-labelledby="alerts-heading">
+    <h2 id="alerts-heading">Alerts</h2>
+    <ul class="alerts" id="alerts" aria-live="polite"></ul>
+    <p class="empty" id="empty-alerts">No alerts.</p>
+  </section>
+  <section class="clocks-section" aria-labelledby="clocks-heading">
+    <h2 id="clocks-heading">Clocks</h2>
+    <ul class="clocks" id="clocks"></ul>
+  </section>
+  <section class="events-section" aria-labelledby="events-heading">
+    <h2 id="events-heading">Events</h2>
+    <ul class="events" id="events" aria-label="Events, newest first"></ul>
+    <p class="empty" id="empty-events">No events yet.</p>
+  </section>
+  <p class="others" id="others" hidden></p>
+  <p class="others" id="skipped" role="status" hidden></p>
+</main>
+<dialog id="confirm" aria-labelledby="confirm-text">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="dialog-buttons">
+      <button type="submit" value="keep" autofocus>Keep it</button>
+      <button type="submit" value="remove" class="danger">Disconnect</button>
+    </div>
+  </form>
+</dialog>
+<noscript><p class="notice">This page needs JavaScript and WebAssembly.</p></noscript>
+<template id="source-template">
+  <li class="source">
+    <button type="button" class="card" aria-pressed="false">
+      <span class="name"></span>
+      <span class="detail"></span>
+      <span class="feeds"></span>
+    </button>
+  </li>
+</template>
+<template id="player-template">
+  <li class="player" data-status="unknown">
+    <button type="button" class="card">
+      <span class="name"></span>
+      <span class="detail"></span>
+      <span class="status"><span class="mark" aria-hidden="true"></span> <span class="words"></span></span>
+      <span class="reason"></span>
+      <!-- The level meter goes here once the engine reports a player's level. -->
+      <span class="meter-slot" hidden></span>
+    </button>
+    <ul class="links" aria-label="Link health" hidden></ul>
+    <div class="disconnects"></div>
+    <p class="orphans" hidden><span class="orphans-text"></span> <button type="button" class="remove-orphans small">Remove</button></p>
+    <p class="error" role="alert"></p>
+  </li>
+</template>
+<template id="clock-template">
+  <li class="clock">
+    <h3 class="name"></h3>
+    <dl></dl>
+  </li>
+</template>
+<footer class="source-link"><a href="https://github.com/Anyway-Audio/anyway-route">Source (AGPL)</a></footer>
+</body>
+</html>

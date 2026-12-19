@@ -24,7 +24,8 @@ use anyway_control_device::model::{
     OcaDeviceGenericState, OcaDeviceOperationalState, OcaStatus, OcaString,
 };
 use anyway_control_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
-use anyway_control_net::device::{serve_tcp, Server};
+use anyway_control_net::device::{DeviceHandle, Server};
+use anyway_control_net::web::WebOptions;
 
 use crate::core::Notice;
 use crate::send_state::DeviceState;
@@ -48,8 +49,19 @@ pub const PROVISIONAL: &[&str] = &[
     "the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)",
     "the extension's method 3.5 RepickSendGroup (class version 2)",
     "the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)",
-    "the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged",
+    "the extension's class version is 4; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, those marked version 3 the ones added after version 2, and those marked version 4 (GetAlerts and Alerts, GetHealth and Health, GetClockHistory, GetEvents and EventAdded) the ones added after version 3",
+    "the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256",
+    "the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device",
+    "the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty with --no-web, when the default port 8080 was taken, and when bound to 0.0.0.0; set at each start of the AES70 server; never raised",
+    "a stream seen is the engine's own when its session id is one of its sends' at that send's group and port",
+    "the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)",
+    "the extension's method 3.11 GetAlerts and property 3.9 Alerts (class version 4): the alerts raised now, oldest first (sequence, kind 1 clock unlocked 2 leader changed 3 silence 4 sync lost 5 resyncing 6 margin low 7 patch recovered 8 patch unreadable 9 changes not kept 10 pinned 11 patch edited, level 0 info 1 warn 2 fail, endpoint 0 for the engine, raised at, text); raised when one is raised or cleared; the rules and their times (docs/aes70.md, \"Health and alerts\") are Anyway Route's own",
+    "an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked",
+    "the extension's method 3.12 GetHealth and property 3.10 Health (class version 4): the clock's path delay now, its offset and jitter ranges and the leader's changes, and per subscription a grade (0 off 1 OK 2 warn 3 fail), its lost, late, resyncs and seconds missing over the last minute, its tightest headroom over the last 10 s and the times it went missing; never raised",
+    "the extension's method 3.13 GetClockHistory (class version 4): the clock's points, one a second, at most 300, newest first",
+    "the extension's method 3.14 GetEvents and event 3.2 EventAdded (class version 4): the event log, at most 256 events, newest first, each with the version of the kinds' numbering (1), its kind (1 engine started, 2 engine stopping, 3 route changed, 4 leader changed, 5 alert raised, 6 alert cleared), endpoint, source (aes70, patch-file, engine) and text; a later version only adds kinds",
     "the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own",
+    "a subscription's flag 512 (resyncing): set while receiving when the playout jumped 3 times or more in the last 10 s (a window of 10 to 11 s, as sampled), cleared when no jump is left in that window or when it stops receiving, said in the history both ways",
     "the adaptation data formats \"anyway-route-stream 1\" and \"anyway-route-send 1\" are Anyway Route's own, not taken from AES70's AES67 adaptation",
     "a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them",
     "the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Anyway Route's own",
@@ -69,6 +81,7 @@ pub const PROVISIONAL: &[&str] = &[
     "a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen",
     "ResetEndpointCounterSet resets the whole set and does not use its second input",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
+    "the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too",
 ];
 
 /// A clock giving (now_ms, unix_ms): the engine's monotonic milliseconds and the wall clock.
@@ -81,6 +94,9 @@ pub struct Face {
     pub extension: Handle<Extension>,
 }
 
+/// The device manager's model name; DNS-SD names the engine by it when its name is empty.
+pub const MODEL: &str = "Anyway Route engine";
+
 /// Builds the device: device manager named from the patch (a controller may rename it), model "Anyway Route engine", manufacturer
 /// "Anyway Audio", version = the crate's. Every session may edit (`Open`).
 pub fn build(core: SharedHost, clock: Clock) -> Face {
@@ -91,7 +107,7 @@ pub fn build(core: SharedHost, clock: Clock) -> Face {
 pub fn build_with(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Face {
     let name = lock(&core).patch().name.clone();
     let mut info = DeviceInfo::default();
-    info.model = "Anyway Route engine".into();
+    info.model = MODEL.into();
     info.manufacturer = "Anyway Audio".into();
     info.name = name;
     info.version = env!("CARGO_PKG_VERSION").into();
@@ -239,8 +255,8 @@ pub fn announce<H: Host>(
     core: &Mutex<H>,
 ) {
     let (transport, extension) = face;
-    let since = dev.with(extension, |x, _| x.told_seq());
-    let (shown, device, lines) = {
+    let (since, since_event) = dev.with(extension, |x, _| (x.told_seq(), x.told_event()));
+    let (shown, device, lines, (seen, engines, clock), (alerts, events)) = {
         let mut guard = lock(core);
         let core: &mut H = &mut guard;
         let notices = core.take_notices();
@@ -267,6 +283,30 @@ pub fn announce<H: Host>(
                     operational_state(core.device_states()),
                 )
             });
+        // A stream's own flag follows the sends, so the list is read again when they change.
+        let seen = notices
+            .iter()
+            .any(|n| matches!(n, Notice::StreamsSeen | Notice::Sends))
+            .then(|| extension::streams_seen(core));
+        let engines = notices
+            .iter()
+            .any(|n| matches!(n, Notice::Engines))
+            .then(|| extension::engines(core));
+        let clock = notices
+            .iter()
+            .any(|n| matches!(n, Notice::Clock))
+            .then(|| extension::clock(core));
+        let alerts = notices
+            .iter()
+            .any(|n| matches!(n, Notice::Alerts))
+            .then(|| extension::alerts(core));
+        let events: Vec<_> = if notices.iter().any(|n| matches!(n, Notice::Event(_))) {
+            core.events()
+                .map(|l| l.since(since_event).map(extension::event_entry).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let lines: Vec<_> = if notices.iter().any(|n| matches!(n, Notice::History(_))) {
             core.history()
                 .since(since)
@@ -276,7 +316,13 @@ pub fn announce<H: Host>(
         } else {
             Vec::new()
         };
-        (shown, device, lines)
+        (
+            shown,
+            device,
+            lines,
+            (seen, engines, clock),
+            (alerts, events),
+        )
     };
     let mut told = extension::Shown::default();
     if let Some((endpoints, statuses, states, sends)) = shown {
@@ -289,20 +335,60 @@ pub fn announce<H: Host>(
         dev.with(manager, |m, cx| m.set_operational_state(cx, operational));
         told.device = Some(states);
     }
-    let any = told.states.is_some() || told.device.is_some();
-    if any || !lines.is_empty() {
-        dev.with(extension, |x, cx| x.tell(cx, told, lines));
+    told.seen = seen;
+    told.engines = engines;
+    told.clock = clock;
+    told.alerts = alerts;
+    let any = told.states.is_some()
+        || told.device.is_some()
+        || told.seen.is_some()
+        || told.engines.is_some()
+        || told.clock.is_some()
+        || told.alerts.is_some();
+    if any || !lines.is_empty() || !events.is_empty() {
+        dev.with(extension, |x, cx| x.tell(cx, told, (lines, events)));
     }
 }
 
-/// Serves it; returns the server to run and a function the engine calls when notices wait (it
-/// wakes a task that calls announce through DeviceHandle::with). Must be called inside a tokio
-/// runtime, which runs that task.
+/// Where the face is served: OCP.1 over TCP, and, when given, a web listener (anyway-control-net's,
+/// feature `web`) serving a page's files and AES70 over WebSocket on one HTTP port. Both admit
+/// peers on loopback and the local subnet only (anyway-control-net's default peer filter).
+pub struct Listen {
+    pub tcp: SocketAddr,
+    pub web: Option<(SocketAddr, WebOptions)>,
+}
+
+/// A face being served: the server to run, a handle to its device (for an announcement, say),
+/// and the function the engine calls when notices wait.
+pub struct Served {
+    pub server: Server,
+    pub handle: DeviceHandle,
+    pub notify: Box<dyn Fn() + Send>,
+}
+
+/// Serves it over TCP on `addr`; returns the server to run and a function the engine calls when
+/// notices wait (it wakes a task that calls announce through DeviceHandle::with). Must be called
+/// inside a tokio runtime, which runs that task.
 pub async fn serve<H: Host + 'static>(
     face: Face,
     core: Arc<Mutex<H>>,
     addr: SocketAddr,
 ) -> io::Result<(Server, Box<dyn Fn() + Send>)> {
+    let listen = Listen {
+        tcp: addr,
+        web: None,
+    };
+    let served = serve_on(face, core, listen).await?;
+    Ok((served.server, served.notify))
+}
+
+/// As `serve`, on the listeners of `listen`: every listener feeds the one device, so a session
+/// over WebSocket is one more session of the same face. Nothing stays bound when one cannot be.
+pub async fn serve_on<H: Host + 'static>(
+    face: Face,
+    core: Arc<Mutex<H>>,
+    listen: Listen,
+) -> io::Result<Served> {
     let Face {
         mut device,
         transport,
@@ -313,13 +399,18 @@ pub async fn serve<H: Host + 'static>(
     device.with(extension, |x, _| {
         x.set_wake(Arc::new(move || for_extension.notify_one()))
     });
-    let (server, handle) = serve_tcp(device, addr).await?;
+    let mut builder = Server::builder(device).tcp(listen.tcp);
+    if let Some((addr, options)) = listen.web {
+        builder = builder.web(addr, options);
+    }
+    let (server, handle) = builder.start().await?;
     let woken = wake.clone();
+    let announcer = handle.clone();
     tokio::spawn(async move {
         loop {
             woken.notified().await;
             let core = core.clone();
-            let told = handle
+            let told = announcer
                 .with(move |d| announce(d, (transport, extension), &core))
                 .await;
             // The server has stopped.
@@ -330,7 +421,11 @@ pub async fn serve<H: Host + 'static>(
     });
     // What waited before the server started is told once it runs.
     wake.notify_one();
-    Ok((server, Box::new(move || wake.notify_one())))
+    Ok(Served {
+        server,
+        handle,
+        notify: Box::new(move || wake.notify_one()),
+    })
 }
 
 #[cfg(test)]

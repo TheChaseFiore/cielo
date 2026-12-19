@@ -94,3 +94,4 @@ sources = [
 encoding = "L16"
 sample_rate = 96000
 frames_per_packet = 96
+# crc32 aa4fe604: written by Anyway Route over the lines above; remove this line if you edit the file by hand

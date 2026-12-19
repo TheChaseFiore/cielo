@@ -19,10 +19,25 @@ path = "src/main.rs"
 anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-alpha.1" }
 anyway-stream = "=0.1.0-beta.3"
 anyway-stream-audio = "=0.1.0-beta.3"
+# The web listener's options (--web, --page); the same version anyway-route-core serves with.
+anyway-control-net = { version = "=0.1.0-alpha.9", features = ["web"] }
+# DNS-SD: the engine announces its listeners and browses for the other AES70 devices
+# (gate C-B-05); feature server-web announces the web listener as _ocaws._tcp too.
+anyway-control-discovery = { version = "=0.1.0-alpha.9", features = ["server-web"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
-tokio = { version = "1", features = ["rt", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
 
 [target.'cfg(unix)'.dependencies]
 # Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`.
 libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+# Already in the lock file; here for GetComputerNameExW (the DNS host name the page's link is
+# printed with).
+windows-sys = { version = "=0.61.2", features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+# Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
+# test's own) for the election's tests; the version anyway-control-discovery is built on.
+anyway-dns = { version = "=0.1.0-beta.2", features = ["test-hooks"] }

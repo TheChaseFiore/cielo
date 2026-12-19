@@ -3,13 +3,42 @@
 Anyway Route remembers what it receives and what it sends in one TOML file, `patch.toml`.
 The engine reads the file once, when it starts. Changes made to the file while Anyway Route is
 running are not noticed, and the next save from Anyway Route replaces them. Edit it only with
-Anyway Route stopped. Each save writes a temporary file, copies the current file to `patch.toml.previous`, and
-then renames the temporary over `patch.toml`, so `patch.toml` is never missing.
+Anyway Route stopped. Each save writes a temporary file and syncs it to the disk; gives the
+current file a second name, `patch.toml.previous.tmp` (a hard link, so no bytes are written for
+it; on a filesystem without hard links, a synced copy); renames the temporary over
+`patch.toml`; then renames `patch.toml.previous.tmp` over `patch.toml.previous`; and syncs the
+folder. A power cut leaves either the old file or the new one, whole, and a previous copy, whole
+(between the two renames, one save older). `patch.toml` and `.previous` are never two names for
+one file: a save that fails before its first rename leaves both as they were. That is two syncs a
+save. A temporary left by a save that failed is removed.
+
+**The checksum line.** A save ends the file with one comment line:
+
+```text
+# crc32 0be1d82b: written by Anyway Route over the lines above; remove this line if you edit the file by hand
+```
+
+the CRC-32 (the zlib one) of every byte above it. Being a TOML comment, it is read past by every
+Anyway Route, older ones too. When the file is read, a last line that starts with `# crc32 ` is
+checked. A file that does not match it, but still reads as a patch and passes every check below,
+is read as it is: almost always it was edited by hand with the line left in. Anyway Route says so
+on stderr, in its history and with an alert of level warn ("the patch file was edited by hand
+(or damaged and still whole): read as it is"), and the next save writes a fresh line. A file
+without the line (written by hand, or by an Anyway Route before it) is read as it is, and says
+nothing. Damage that a power cut or a worn card really leaves (a file cut short, a block of
+zeros or of garbage) does not read as a patch, and is treated as damaged (below). It is not a
+signature.
 
 **One engine to a store.** The engine locks the store when it starts (an advisory lock on
 `patch.toml.lock`, beside the file) and keeps the lock until it stops; the system lets it go if
 the engine crashes. A second engine on the same patch file refuses to start and says which file.
-The lock file is left behind and may be deleted when no engine runs. (Not yet on Windows.)
+The lock file is left behind and may be deleted when no engine runs. On Windows the lock is the
+file held open with no sharing. With `--read-only` or `--pinned` no lock file is made: one
+already there is used, and without one the engine says it is not locked.
+
+**Where it is.** `anyway-route run --state-dir DIR` keeps the patch file, its previous copy and
+its lock in `DIR` (`DIR/patch.toml`), in place of `--patch`; `--log-dir DIR` puts the history
+log there. See [service.md](service.md).
 
 Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; Linux
 `$XDG_CONFIG_HOME/anyway-route/patch.toml` (or `~/.config/anyway-route/patch.toml`); Windows
@@ -25,7 +54,8 @@ not copied) and says so in its start lines. The file's contents did not change w
 it loads as it did. Once there is a file at the new place the old one is never looked at again.
 
 **The history log.** `anyway-route run` also writes its history, one line per event, to the patch's
-path with the extension `log` (`patch.log` beside `patch.toml`). Past 1 MiB the file is renamed
+path with the extension `log` (`patch.log` beside `patch.toml`), or to `patch.log` in
+`--log-dir`; with `--read-only` or `--pinned`, only to `--log-dir`. Past 1 MiB the file is renamed
 with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
 cannot be written is said once in the history; the engine carries on without it.
 
@@ -46,10 +76,37 @@ stop Anyway Route and copy `patch.toml.v1` (the exact version 1 bytes, kept at t
 A field this Anyway Route does not know, in a version 2 file, is read past and dropped at the next
 save. That is why a field that may not be dropped raises `version` (see Frozen).
 
-If the file cannot be read (damaged, written by a newer Anyway Route, or contradicting itself, for
-example two subscriptions on one output, a repeated id, a channel of 0, two sends with one
-group, or a send that takes an input the device does not have) Anyway Route starts empty,
-says why in its history, and never saves over it.
+**A damaged file.** If the file cannot be read for damage (it cannot be read from the disk, is
+not UTF-8, is not TOML, or contradicts itself: for example two
+subscriptions on one output, a repeated id, a channel of 0, two sends with one group, or a send
+that takes an input the device does not have), Anyway Route reads `patch.toml.previous` in its
+place, which holds the patch as it was before the last save: at most the last change is lost.
+It then moves the damaged file aside to `patch.toml.damaged` (or `.damaged.1` up to
+`.damaged.8`, never over an earlier one), saves the patch as `patch.toml` again, and says all of
+it loudly: on stderr at start, in its history, and as an alert ("the patch file was damaged: the
+engine runs on its previous copy") that stands on the routing page until the engine is started
+again. With `--read-only` or `--pinned` the previous copy is read the same way but nothing is
+moved or written. If the damaged file cannot be moved aside, the engine runs on the previous
+copy's patch and refuses every change, so the damaged file is left alone; the alert says so.
+
+If the previous copy cannot be read either, or there is none, Anyway Route starts empty, says
+why in its history and with an alert of level fail ("the patch file cannot be read"), refuses
+every change, and never saves over the file.
+
+**A missing file.** If `patch.toml` is not there but `patch.toml.previous` is and can be read,
+Anyway Route runs on the previous copy and saves it as `patch.toml` again, saying so as for a
+damaged file. That is how a recovery cut short (the damaged file moved aside, then the power lost
+or the disk full before the patch was written again) still finds the patch, and how a pinned
+engine whose image holds only the previous copy runs on it. To start afresh, remove
+`patch.toml.previous` too. If the previous copy is there but cannot be read, Anyway Route starts
+with a new patch, and leaves that copy as it is (no save replaces it) until the first change a
+person makes, so that an empty start never takes the place of a copy someone may still mend.
+Each step of a save and of a recovery has been checked to leave one of these states.
+
+**A file from a newer Anyway Route** is not damage: Anyway Route does not read the previous copy
+in its place. It starts empty, says why, and never saves over it, so the newer Anyway Route
+finds it as it left it. A file that says a newer version but does not match its own checksum
+line is taken for damage: its version number is more likely the damage than a newer program's.
 
 **Channel, output and input numbers start at 1.**
 
@@ -107,7 +164,9 @@ version, and says so in its history.
 *What frozen does not cover:* the exact spacing, quoting and key order the TOML writer
 produces (they come from the pinned `toml` crate: a change in them that still reads as the same
 patch is fine, but it fails the golden test on purpose, so it is looked at and the golden
-files are made again by a person); the files `patch.log` and `patch.toml.lock`; and the
+files are made again by a person); the checksum line at the end (a comment, added after the
+first beta: the goldens were made again for it, and the frozen fixtures, which have none, still
+load); the files `patch.log`, `patch.toml.lock` and `patch.toml.damaged`; and the
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 
 *Tests.* `crates/anyway-route-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in

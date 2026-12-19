@@ -27,11 +27,13 @@ use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::adaptation::{self, Adaptation};
 use super::extension::{
-    self, DeviceStateEntry, Extension, HistoryEntry, SendStateEntry, StateEntry,
+    self, DeviceStateEntry, EngineEntry, Extension, HistoryEntry, SendStateEntry, StateEntry,
+    StreamSeenEntry,
 };
 use super::transport::{self, Transport};
 use super::*;
 use crate::core::{lock, Core, NewPatch, Shared};
+use crate::network::{FoundEngine, SeenStream};
 use crate::patch::{MapEntry, Patch, PathEntry, Subscription, SEND_PORT};
 use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
@@ -1091,14 +1093,178 @@ fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
             1
         ])
     );
-    assert_eq!(id.class_version, 2);
+    assert_eq!(id.class_version, 4);
     assert_eq!(dev.tree().role(x), Some("Anyway Route"));
     let (label,): (String,) = p
         .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
         .unwrap();
     assert_eq!(label, "Anyway Route");
-    let none: Result<(), _> = p.call(&mut dev, x, MethodId { level: 3, index: 9 }, &());
+    let none: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        MethodId {
+            level: 3,
+            index: 15,
+        },
+        &(),
+    );
     assert_eq!(none, Err(OcaStatus::BadMethod));
+}
+
+fn seen(name: &str, host: [u8; 4], group: [u8; 4], session: u64) -> SeenStream {
+    SeenStream {
+        name: name.into(),
+        origin: Ipv4Addr::from(host),
+        session_id: session,
+        host: std::net::IpAddr::V4(Ipv4Addr::from(host)),
+        destination: Ipv4Addr::from(group),
+        port: SEND_PORT,
+        channels: 2,
+        encoding: "L24",
+        sample_rate: 48_000,
+        packet_time_us: 1_000,
+    }
+}
+
+fn streams_seen(p: &mut Peer, dev: &mut Device, x: u32) -> Vec<StreamSeenEntry> {
+    let (list,): (Vec<StreamSeenEntry>,) =
+        p.call(dev, x, extension::GET_STREAMS_SEEN, &()).unwrap();
+    list
+}
+
+#[test]
+fn the_streams_seen_are_read_and_raised_with_the_engines_own_marked() {
+    let d = Dir::new("streams-seen");
+    let core = open_sending(&d);
+    let (mut dev, t, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+    assert!(streams_seen(&mut p, &mut dev, x).is_empty());
+
+    lock(&core).seen_announced(
+        "sap 192.0.2.20 7",
+        vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
+    );
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, x), [extension::PROP_STREAMS_SEEN]);
+    let studio = StreamSeenEntry {
+        name: "Studio".into(),
+        origin: "192.0.2.20".into(),
+        session_id: 7,
+        host: "192.0.2.20".into(),
+        destination: format!("239.69.3.4:{SEND_PORT}"),
+        channels: 2,
+        encoding: "L24".into(),
+        sample_rate: 48_000,
+        packet_time_us: 1_000,
+        own: false,
+    };
+    assert_eq!(
+        streams_seen(&mut p, &mut dev, x),
+        std::slice::from_ref(&studio)
+    );
+    let raised = all
+        .iter()
+        .find(|(e, ev, _)| *e == x && *ev == CHANGED)
+        .map(|(_, _, data)| PropertyChangedRaw::parse(data).unwrap())
+        .unwrap();
+    let list: Vec<StreamSeenEntry> = from_bytes(raised.value).unwrap();
+    assert_eq!(list, std::slice::from_ref(&studio), "raised with the list");
+
+    // The same again is not raised again.
+    lock(&core).seen_announced(
+        "sap 192.0.2.20 7",
+        vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
+    );
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).is_empty());
+
+    // A send of this engine, heard announced, is its own: by session id, group and port.
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1, 2]),
+        EpState::Running,
+    )
+    .unwrap();
+    let mine = saved(&d).sends[0].clone();
+    lock(&core).seen_announced(
+        "sap 192.0.2.10 mine",
+        vec![SeenStream {
+            destination: mine.group,
+            ..seen("Stage mix", [192, 0, 2, 10], [0, 0, 0, 0], mine.session_id)
+        }],
+    );
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert!(changed(&all, x).contains(&extension::PROP_STREAMS_SEEN));
+    let list = streams_seen(&mut p, &mut dev, x);
+    let own: Vec<(&str, bool)> = list.iter().map(|s| (s.name.as_str(), s.own)).collect();
+    assert_eq!(own, [("Stage mix", true), ("Studio", false)]);
+
+    // Withdrawn, it goes.
+    lock(&core).seen_withdrawn("sap 192.0.2.20 7");
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).contains(&extension::PROP_STREAMS_SEEN));
+    let names: Vec<String> = streams_seen(&mut p, &mut dev, x)
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["Stage mix"]);
+}
+
+#[test]
+fn the_engines_found_are_read_and_raised_and_the_web_url_is_read() {
+    let d = Dir::new("engines");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+    let engines = |p: &mut Peer, dev: &mut Device| -> Vec<EngineEntry> {
+        let (list,): (Vec<EngineEntry>,) = p.call(dev, x, extension::GET_ENGINES, &()).unwrap();
+        list
+    };
+    assert!(engines(&mut p, &mut dev).is_empty());
+    let (url,): (String,) = p.call(&mut dev, x, extension::GET_WEB_URL, &()).unwrap();
+    assert_eq!(url, "", "no web listener");
+
+    let kitchen = FoundEngine {
+        name: "Kitchen".into(),
+        ws_url: "ws://192.0.2.11:8080/".into(),
+        address: "192.0.2.11:65000".into(),
+    };
+    lock(&core).set_engines(vec![kitchen.clone()]);
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), x),
+        [extension::PROP_ENGINES]
+    );
+    assert_eq!(
+        engines(&mut p, &mut dev),
+        [EngineEntry {
+            name: "Kitchen".into(),
+            ws_url: "ws://192.0.2.11:8080/".into(),
+            address: "192.0.2.11:65000".into(),
+        }]
+    );
+    // The same list again is not raised; an empty one is.
+    lock(&core).set_engines(vec![kitchen]);
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).is_empty());
+    lock(&core).set_engines(Vec::new());
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), x),
+        [extension::PROP_ENGINES]
+    );
+
+    lock(&core).set_web_url("http://192.0.2.10:8080/".into());
+    let (url,): (String,) = p.call(&mut dev, x, extension::GET_WEB_URL, &()).unwrap();
+    assert_eq!(url, "http://192.0.2.10:8080/");
 }
 
 #[test]
@@ -1512,6 +1678,23 @@ fn a_name_conflict_is_flag_64() {
         counters: [0; 4],
     };
     assert_eq!(extension::state_entry(&s, Some(&state)).flags, 64);
+}
+
+#[test]
+fn resyncing_is_flag_512() {
+    let s = sub(1, "Stream A", &[(1, 1)], None);
+    let state = crate::resolve::State {
+        fine: crate::resolve::Fine::Receiving,
+        flags: crate::resolve::Flags {
+            resyncing: true,
+            ..Default::default()
+        },
+        last_heard_unix_ms: None,
+        delay_ms: None,
+        counters: [0, 0, 0, 40],
+    };
+    let entry = extension::state_entry(&s, Some(&state));
+    assert_eq!((entry.fine, entry.flags), (3, 512), "receiving, resyncing");
 }
 
 // The send side: sends as output endpoints, the inputs as input ports.
@@ -2615,4 +2798,161 @@ fn get_counters_answers_each_subscriptions_counts_since_receiving_and_since_star
     let bytes = to_bytes(&entries[1]).unwrap();
     assert_eq!(bytes.len(), 4 + 8 + 7 * 8 + 7 * 8);
     assert_eq!(&bytes[..4], &[0, 0, 0, 2]);
+}
+
+#[test]
+fn the_clock_is_read_and_raised_when_more_than_its_measured_values_change() {
+    use crate::network::{ClockQuality, ClockRole, ClockState, Timestamping};
+    use extension::{clock_known as k, ClockEntry};
+    let d = Dir::new("clock");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+    let get = |p: &mut Peer, dev: &mut Device| -> ClockEntry {
+        let (c,): (ClockEntry,) = p.call(dev, x, extension::GET_CLOCK, &()).unwrap();
+        c
+    };
+    assert_eq!(
+        get(&mut p, &mut dev),
+        ClockEntry::default(),
+        "no clock, domain 0"
+    );
+
+    let following = ClockState {
+        domain: 0,
+        role: ClockRole::Following,
+        locked: true,
+        leader: Some("00-1D-C1-FF-FE-12-34-56".into()),
+        leader_quality: Some(ClockQuality {
+            priority1: 128,
+            class: 6,
+            accuracy: 0x21,
+            variance: 0x4e5d,
+        }),
+        own_identity: Some("02-00-00-FF-FE-00-00-01".into()),
+        jitter_ns: Some(812),
+        timestamping: Some(Timestamping::Software),
+        ..ClockState::none(0)
+    };
+    lock(&core).set_clock(following.clone());
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, x), [extension::PROP_CLOCK]);
+    let want = ClockEntry {
+        domain: 0,
+        role: 2,
+        locked: true,
+        known: k::LEADER_IDENTITY
+            | k::LEADER_QUALITY
+            | k::OWN_IDENTITY
+            | k::JITTER
+            | k::TIMESTAMPING,
+        leader_identity: "00-1D-C1-FF-FE-12-34-56".into(),
+        leader_priority1: 128,
+        leader_class: 6,
+        leader_accuracy: 0x21,
+        leader_variance: 0x4e5d,
+        own_identity: "02-00-00-FF-FE-00-00-01".into(),
+        jitter_ns: 812,
+        timestamping: 1,
+        ..ClockEntry::default()
+    };
+    assert_eq!(get(&mut p, &mut dev), want);
+    let raised = all
+        .iter()
+        .find(|(e, ev, _)| *e == x && *ev == CHANGED)
+        .map(|(_, _, data)| PropertyChangedRaw::parse(data).unwrap())
+        .unwrap();
+    assert_eq!(from_bytes::<ClockEntry>(raised.value).unwrap(), want);
+
+    // A new jitter is read, not raised; losing the lock is raised.
+    lock(&core).set_clock(ClockState {
+        jitter_ns: Some(1_500),
+        ..following.clone()
+    });
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).is_empty());
+    assert_eq!(get(&mut p, &mut dev).jitter_ns, 1_500);
+    lock(&core).set_clock(ClockState {
+        locked: false,
+        jitter_ns: None,
+        ..following
+    });
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), x),
+        [extension::PROP_CLOCK]
+    );
+    let c = get(&mut p, &mut dev);
+    assert!(!c.locked && c.known & k::JITTER == 0 && c.jitter_ns == 0);
+}
+
+#[test]
+fn alerts_health_clock_history_and_events_are_read_and_raised() {
+    use extension::{AlertEntry, ClockPointEntry, EventEntry, HealthEntry};
+    let d = Dir::new("health");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    subscribe(&mut p, &mut dev, x, extension::EVENT_EVENT_ADDED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+
+    lock(&core)
+        .add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    let events: Vec<EventEntry> = all
+        .iter()
+        .filter(|(e, ev, _)| *e == x && *ev == extension::EVENT_EVENT_ADDED)
+        .map(|(_, _, data)| from_bytes(data).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        (events[0].version, events[0].kind, events[0].endpoint),
+        (1, 3, 1)
+    );
+    assert_eq!(events[0].source, "aes70");
+    assert_eq!(events[0].text, "subscription \"Stream A\": added");
+
+    // Missing from the start: silence after 5 s, raised as the Alerts property.
+    for s in 0..=6u64 {
+        lock(&core).tick(s * 1000, 2_000 + s * 1000);
+    }
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert!(changed(&all, x).contains(&extension::PROP_ALERTS));
+    let (alerts,): (Vec<AlertEntry>,) = p.call(&mut dev, x, extension::GET_ALERTS, &()).unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        (alerts[0].kind, alerts[0].level, alerts[0].endpoint),
+        (3, 2, 1)
+    );
+    assert_eq!(alerts[0].text, "silence: no packets");
+
+    let (health,): (HealthEntry,) = p.call(&mut dev, x, extension::GET_HEALTH, &()).unwrap();
+    assert_eq!(health.links.len(), 1);
+    assert_eq!(health.links[0].endpoint, 1);
+    assert_eq!(health.links[0].grade, 3, "fail");
+    assert_eq!(health.links[0].missing_total, 1);
+    assert_eq!(health.known, 0, "no clock: nothing known");
+
+    let (points,): (Vec<ClockPointEntry>,) = p
+        .call(&mut dev, x, extension::GET_CLOCK_HISTORY, &(3u16,))
+        .unwrap();
+    assert_eq!(points.len(), 3);
+    assert!(points[0].unix_ms > points[1].unix_ms, "newest first");
+
+    let (log,): (Vec<EventEntry>,) = p
+        .call(&mut dev, x, extension::GET_EVENTS, &(10u16,))
+        .unwrap();
+    let kinds: Vec<u16> = log.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        [5, 3, 1],
+        "alert raised, route added, engine started"
+    );
 }

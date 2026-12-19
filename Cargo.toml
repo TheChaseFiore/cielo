@@ -8,3 +8,11 @@ edition = "2021"
 license = "AGPL-3.0-or-later"
 rust-version = "1.88"
 repository = "https://github.com/Anyway-Audio/anyway-route"
+
+# The routing page's module (scripts/page.sh): small, as anyway-control-web builds its own.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

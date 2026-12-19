@@ -2524,3 +2524,33 @@ fn a_second_path_announced_at_a_new_group_is_followed_and_stored() {
     });
     served.engine.stop();
 }
+
+/// The watchdog's view: the pass goes round many times a second while the engine runs, and the
+/// thread is marked ended once it is stopped.
+#[test]
+fn the_heartbeat_is_fresh_while_running_and_the_thread_is_marked_ended_at_stop() {
+    let dir = Dir::new("heartbeat");
+    let core = dir.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let (_dns, lookup) = silent_dns();
+    let interface = Ipv4Addr::LOCALHOST;
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        no_sends(interface),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let beat = engine.heartbeat();
+    // Longer than the beat's age may be at the end: it went round after the start.
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(beat.alive());
+    assert!(
+        beat.age_ms() < 2_000,
+        "the pass last went round {} ms ago",
+        beat.age_ms()
+    );
+    engine.stop();
+    assert!(!beat.alive(), "the thread ended");
+}

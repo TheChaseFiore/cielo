@@ -32,3 +32,4 @@ s=Example Stage\r
 
 [[subscription.path]]
 endpoint = 3
+# crc32 3c380f25: written by Anyway Route over the lines above; remove this line if you edit the file by hand

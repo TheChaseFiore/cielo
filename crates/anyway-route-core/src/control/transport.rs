@@ -233,6 +233,8 @@ pub(super) fn statuses(core: &dyn Host) -> OcaMap<u32, OcaMediaStreamEndpointSta
 pub(super) fn refused(e: Refused) -> OcaStatus {
     match e {
         Refused::NotSaved(_) => OcaStatus::DeviceError,
+        // The engine's patch is fixed by its file (--pinned): locked, as a controller's lock would.
+        Refused::Pinned => OcaStatus::Locked,
         Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => OcaStatus::BufferOverflow,
         Refused::Patch(
             PatchError::EmptyName | PatchError::BadText(_) | PatchError::DuplicateSendName,
